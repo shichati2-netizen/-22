@@ -1,0 +1,74 @@
+name: Export Hebrew GLM-OCR exp41 to ONNX once
+on:
+  push:
+    branches: [release/glm-exp41-hebrew-20261202]
+    paths: ['.github/workflows/glm-exp41-onnx.yml','scripts/export-glm-exp41-onnx.py','scripts/glm-exp41-onnx-infer.py']
+permissions:
+  contents: write
+concurrency:
+  group: glm-exp41-onnx-export-once
+  cancel-in-progress: false
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: glm-exp41-hebrew-onnx-20261202
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CPU conversion dependencies
+        run: |
+          set -euo pipefail
+          df -h
+          free -h
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchvision==0.23.0
+          python -m pip install transformers==5.2.0 huggingface_hub pillow sentencepiece safetensors onnx onnxruntime
+      - name: Convert the Hebrew fine-tune and test parity
+        run: |
+          set -euo pipefail
+          python -u scripts/export-glm-exp41-onnx.py
+          test -f GLM-OCR-Hebrew-exp41-ONNX/VALIDATION.json
+          cp scripts/glm-exp41-onnx-infer.py GLM-OCR-Hebrew-exp41-ONNX/
+          printf '%s\n' 'Install Python 3.12, transformers==5.2.0, pillow, numpy, onnxruntime, torch CPU, torchvision CPU.' 'Use python glm-exp41-onnx-infer.py . image.jpg' 'This export uses uncached greedy decoding; performance is not yet optimized.' 'Model source: cyttic/exp41-glmocr-line-allreal-synpunct, MIT; base GLM-OCR by Z.ai. See upstream model card.' > GLM-OCR-Hebrew-exp41-ONNX/README.txt
+      - name: Smoke-test standalone inference helper
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from PIL import Image,ImageDraw,ImageFont
+          from importlib.util import spec_from_file_location,module_from_spec
+          from pathlib import Path
+          root=Path("GLM-OCR-Hebrew-exp41-ONNX")
+          spec=spec_from_file_location("inference",root/"glm-exp41-onnx-infer.py")
+          module=module_from_spec(spec);spec.loader.exec_module(module)
+          model=module.Recognizer(root)
+          for w,t in [(480,"שלום עולם"),(840,"בדיקה חדשה של כתב יד")]:
+              image=Image.new("RGB",(w,112),"white")
+              ImageDraw.Draw(image).text((10,15),t,font=ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",54),fill="black",direction="rtl")
+              text=model.recognize(image,24);print(text,flush=True)
+              assert any("\u0590"<=c<="\u05ff" for c in text),text
+          PY
+      - name: Archive, split and checksum
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import zipfile
+          from pathlib import Path
+          root=Path("GLM-OCR-Hebrew-exp41-ONNX")
+          with zipfile.ZipFile(root.name+".zip","w",zipfile.ZIP_DEFLATED,compresslevel=1,allowZip64=True) as z:
+              for p in sorted(root.rglob("*")):
+                  if p.is_file() and "__pycache__" not in p.parts:z.write(p,str(p))
+          PY
+          if [ "$(stat -c%s GLM-OCR-Hebrew-exp41-ONNX.zip)" -ge 1950000000 ]; then
+            split -b 900000000 -d -a 2 --numeric-suffixes=1 GLM-OCR-Hebrew-exp41-ONNX.zip GLM-OCR-Hebrew-exp41-ONNX.zip.part
+            rm GLM-OCR-Hebrew-exp41-ONNX.zip
+          fi
+          sha256sum GLM-OCR-Hebrew-exp41-ONNX.zip* > SHA256SUMS.txt
+      - name: Publish verified ONNX model as regular one-time release
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
+          gh release create "$TAG" GLM-OCR-Hebrew-exp41-ONNX.zip* SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "GLM-OCR Hebrew exp41 - ONNX export" --latest=false --notes "Both the vision encoder and autoregressive decoder are exported from the exact Hebrew fine-tuned checkpoint. Native greedy token parity and two image widths verified in CI; accuracy and Windows application integration are not claimed. Uncached decoding. If split, concatenate parts in order before extracting. One-time publication."
