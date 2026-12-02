@@ -1,0 +1,63 @@
+name: Add individual ONNX model archives once
+on:
+  push:
+    branches: [release/handwriting-onnx-models-20261202]
+    paths: ['.github/workflows/split-handwriting-models-once.yml']
+permissions:
+  contents: write
+concurrency:
+  group: hebrew-handwriting-split-20261202
+  cancel-in-progress: false
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: handwriting-onnx-models-20261202
+    steps:
+      - name: Download existing verified package
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'Hebrew-Handwriting-ONNX.zip' --pattern 'Hebrew-Handwriting-ONNX.zip.sha256'
+          sha256sum -c Hebrew-Handwriting-ONNX.zip.sha256
+      - name: Make separate complete archives
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import zipfile, json, hashlib
+          from pathlib import PurePosixPath
+          source = zipfile.ZipFile('Hebrew-Handwriting-ONNX.zip')
+          root = 'Hebrew-Handwriting-ONNX/'
+          groups = {
+              'Mishkefet-v1-ONNX.zip': ('Mishkefet-v1/', None, 'backbone.fp16.onnx'),
+              'TrOCR-Hebrew-Base-ONNX.zip': ('TrOCR-Hebrew-Base-and-Large/', 'line_large_int8.onnx', 'line_int8.onnx'),
+              'TrOCR-Hebrew-Large-ONNX.zip': ('TrOCR-Hebrew-Base-and-Large/', 'line_int8.onnx', 'line_large_int8.onnx'),
+          }
+          manifest = json.loads(source.read(root+'manifest.json'))
+          for archive, (folder, exclude, required) in groups.items():
+              files = [p for p in source.namelist() if p.startswith(root+folder) and not p.endswith('/') and PurePosixPath(p).name != exclude]
+              assert any(PurePosixPath(p).name == required for p in files), required
+              subset = [m for m in manifest if m['file'].startswith(folder) and PurePosixPath(m['file']).name != exclude]
+              with zipfile.ZipFile(archive,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=3) as target:
+                  for p in files:
+                      payload = source.read(p)
+                      rel = p[len(root):]
+                      expected = next((m['sha256'] for m in subset if m['file']==rel), None)
+                      if expected: assert hashlib.sha256(payload).hexdigest()==expected, rel
+                      target.writestr(p[len(root+folder):],payload)
+                  target.writestr('manifest.json',json.dumps(subset,indent=2))
+                  target.writestr('README.txt','Original upstream files. This model needs its own preprocessing and decoding implementation. The ZIP is not a standalone application. See SOURCE.txt and upstream README for details.')
+              with zipfile.ZipFile(archive) as z: assert z.testzip() is None
+              print(archive, flush=True)
+          PY
+      - name: Add missing assets to the same release without overwriting
+        run: |
+          set -euo pipefail
+          for file in Mishkefet-v1-ONNX.zip TrOCR-Hebrew-Base-ONNX.zip TrOCR-Hebrew-Large-ONNX.zip; do
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$file"; then
+              echo "Already exists: $file"
+            else
+              gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY"
+            fi
+          done
