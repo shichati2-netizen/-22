@@ -1,0 +1,142 @@
+name: Package Hebrew GLM-OCR exp41 and offline Windows runtime once
+on:
+  push:
+    branches: [release/glm-exp41-hebrew-20261202]
+    paths: ['.github/workflows/glm-exp41-once.yml']
+permissions:
+  contents: write
+concurrency:
+  group: glm-exp41-native-once
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: glm-exp41-hebrew-native-20261202
+      HF_HUB_DISABLE_SYMLINKS_WARNING: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: shichati2-netizen/ctav-yad
+          ref: af30c6aeff8be8461f205394b37b3c6ea391ce04
+          path: app-source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download pinned fine-tuned Hebrew checkpoint
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          python -m pip install huggingface_hub
+          @'
+          import json,shutil,hashlib
+          from pathlib import Path
+          from huggingface_hub import HfApi,snapshot_download
+          repo="cyttic/exp41-glmocr-line-allreal-synpunct"
+          api=HfApi(); info=api.model_info(repo)
+          assert info.card_data.license=="mit",info.card_data
+          source=Path(snapshot_download(repo,revision=info.sha,allow_patterns=["model/*.json","model/*.safetensors","model/*.txt","model/*.model","model/*.jinja","README.md","results.json","LICENSE*"]))
+          root=Path("GLM-OCR-Hebrew-exp41"); shutil.copytree(source/"model",root)
+          assert (root/"config.json").exists() and list(root.glob("*.safetensors"))
+          for p in source.iterdir():
+              if p.is_file():shutil.copyfile(p,root/("UPSTREAM-"+p.name))
+          (root/"SOURCE.json").write_text(json.dumps({"source":repo,"revision":info.sha,"license":"MIT","format":"safetensors","base_model":"zai-org/GLM-OCR"},indent=2))
+          (root/"LICENSE.txt").write_text("""MIT License
+
+          Attribution: cyttic (exp41 Hebrew fine-tune); Z.ai (GLM-OCR).
+          Permission is hereby granted, free of charge, to any person obtaining a copy
+          of this software and associated documentation files (the "Software"), to deal
+          in the Software without restriction, including without limitation the rights
+          to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+          copies of the Software, and to permit persons to whom the Software is
+          furnished to do so, subject to the following conditions:
+
+          The above copyright notice and this permission notice shall be included in all
+          copies or substantial portions of the Software.
+
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+          IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+          FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+          AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+          LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+          OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+          SOFTWARE.
+          """)
+          print("Pinned fine-tune",info.sha,flush=True)
+          '@ | python -
+          if ($LASTEXITCODE) { throw 'Model download failed' }
+      - name: Build portable offline Python CPU runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $PWD 'GLM-OCR-Runtime'
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip' -OutFile python-embed.zip
+          Expand-Archive python-embed.zip -DestinationPath $dir
+          @('python312.zip','.','Lib/site-packages','import site') | Set-Content "$dir/python312._pth" -Encoding ascii
+          python -m pip install --target "$dir/Lib/site-packages" --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchvision==0.23.0
+          if ($LASTEXITCODE) { throw 'CPU torch install failed' }
+          python -m pip install --target "$dir/Lib/site-packages" 'transformers==5.2.0' pillow safetensors sentencepiece
+          if ($LASTEXITCODE) { throw 'Transformers install failed' }
+          & "$dir/python.exe" -c "import torch,transformers,PIL; print(torch.__version__,transformers.__version__)"
+          if ($LASTEXITCODE) { throw 'Portable runtime import failed' }
+      - name: Test real Hebrew checkpoint with offline runtime
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference='Stop'
+          @'
+          import subprocess,base64,io,json,os
+          from PIL import Image,ImageDraw,ImageFont
+          image=Image.new("RGB",(720,112),"white")
+          draw=ImageDraw.Draw(image); font=ImageFont.truetype(r"C:\Windows\Fonts\arial.ttf",64)
+          draw.text((30,12),"שלום עולם",font=font,fill="black",direction="rtl")
+          b=io.BytesIO();image.save(b,format="JPEG")
+          proc=subprocess.Popen([r"GLM-OCR-Runtime\python.exe","-u","app-source/scripts/glm-exp41-worker.py","GLM-OCR-Hebrew-exp41"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8")
+          try:
+              ready=json.loads(proc.stdout.readline());assert ready.get("ready"),ready
+              proc.stdin.write(json.dumps({"op":"recognize","id":1,"image":base64.b64encode(b.getvalue()).decode()})+"\n");proc.stdin.flush()
+              result=json.loads(proc.stdout.readline());print(result,flush=True)
+              assert result.get("text") and any("\u0590"<=c<="\u05ff" for c in result["text"]),result
+          finally:
+              proc.kill();proc.wait()
+          '@ | ./GLM-OCR-Runtime/python.exe -
+          if ($LASTEXITCODE) { throw 'Offline fine-tuned model inference test failed' }
+      - name: Archive and checksum model and runtime separately
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          @'
+          from pathlib import Path
+          import zipfile,hashlib
+          names=["GLM-OCR-Hebrew-exp41","GLM-OCR-Runtime"]
+          assets=[]
+          for name in names:
+              root=Path(name); out=Path(name+".zip")
+              with zipfile.ZipFile(out,"w",zipfile.ZIP_DEFLATED,compresslevel=1,allowZip64=True) as z:
+                  for p in sorted(root.rglob("*")):
+                      if p.is_file(): z.write(p,str(p))
+              # GitHub limits individual assets to 2 GiB.
+              if out.stat().st_size>=1950000000:
+                  with out.open("rb") as src:
+                      i=1
+                      while chunk:=src.read(900000000):
+                          part=Path(f"{out.name}.part{i:02}");part.write_bytes(chunk);assets.append(part);i+=1
+                  out.unlink()
+              else:assets.append(out)
+          with open("SHA256SUMS.txt","w") as f:
+              for p in assets:
+                  with p.open("rb") as stream: digest=hashlib.file_digest(stream,"sha256").hexdigest()
+                  f.write(f"{digest}  {p.name}\n")
+          '@ | python -
+          if ($LASTEXITCODE) { throw 'Model archive failed' }
+      - name: Publish one regular release (native model, not ONNX)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host 'Release already exists; no overwrite'; exit 0 }
+          $assets=@(Get-ChildItem -File GLM-OCR-*.zip* | ForEach-Object FullName)
+          gh release create $env:TAG @assets SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'GLM-OCR Hebrew exp41 - original model and offline Windows runtime' --latest=false --notes 'Exact Hebrew fine-tuned MIT checkpoint (Safetensors), portable Windows x64 CPU runtime, and SHA256 checksums. Real offline recognition smoke test required. Extract both archives beside each other. If an archive is split into .part01 etc., concatenate parts in numeric order before extracting. This is NOT ONNX. No replacement of previous releases.'
+          if ($LASTEXITCODE) { throw 'Release upload failed' }
