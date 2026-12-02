@@ -1,0 +1,84 @@
+name: One-time Hebrew handwriting ONNX model release
+on:
+  push:
+    branches:
+      - release/handwriting-onnx-models-20261202
+    paths:
+      - '.github/workflows/publish-handwriting-onnx-once.yml'
+permissions:
+  contents: write
+concurrency:
+  group: hebrew-handwriting-onnx-20261202
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: handwriting-onnx-models-20261202
+    steps:
+      - name: Check for existing release
+        id: guard
+        shell: bash
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.guard.outputs.exists == 'false'
+        with:
+          python-version: '3.12'
+      - name: Download, verify and package ONNX models
+        if: steps.guard.outputs.exists == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check huggingface_hub onnx
+          python - <<'PY'
+          from pathlib import Path
+          from huggingface_hub import HfApi, hf_hub_download
+          import hashlib, shutil, json, urllib.request, onnx, zipfile
+          root = Path('Hebrew-Handwriting-ONNX')
+          root.mkdir()
+          api = HfApi()
+          manifest = []
+          sources = [
+              ('Mishkefet-v1', 'itayinbar/Mishkefet-v1', 'CC-BY-NC-SA-4.0', ['onnx/backbone.fp16.onnx','onnx/head.bin','onnx/charlm.bin','onnx/words.bin','onnx/charset.json']),
+              ('TrOCR-Hebrew-Base-and-Large', 'cyttic/hebrew-ocr-android', 'MIT', ['line_int8.onnx','line_large_int8.onnx','charset.json','heb_char6_kn.bin.gz']),
+          ]
+          for name, repo, license_id, paths in sources:
+              folder = root / name
+              folder.mkdir()
+              rev = api.model_info(repo).sha
+              available = set(api.list_repo_files(repo, revision=rev))
+              for remote in paths + [p for p in ['README.md','LICENSE','LICENSE.txt','LICENSE.md'] if p in available]:
+                  out = folder / Path(remote).name
+                  shutil.copyfile(hf_hub_download(repo_id=repo, filename=remote, revision=rev), out)
+                  if out.suffix == '.onnx':
+                      onnx.checker.check_model(str(out))
+                  manifest.append({'file':str(out.relative_to(root)), 'source':repo, 'revision':rev, 'original_path':remote, 'license':license_id, 'sha256':hashlib.file_digest(out.open('rb'),'sha256').hexdigest(), 'bytes':out.stat().st_size})
+              (folder / 'SOURCE.txt').write_text(f'Source: https://huggingface.co/{repo}/tree/{rev}\nLicense: {license_id}\nUnmodified upstream model files. See upstream README.\n',encoding='utf-8')
+              if license_id == 'CC-BY-NC-SA-4.0':
+                  urllib.request.urlretrieve('https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.txt', folder / 'CC-BY-NC-SA-4.0.txt')
+              elif not any((folder / p).exists() for p in ['LICENSE','LICENSE.txt','LICENSE.md']):
+                  (folder / 'MIT-LICENSE.txt').write_text('MIT License\n\nCopyright (c) cyttic (upstream model author)\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n',encoding='utf-8')
+          (root / 'manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
+          (root / 'README.txt').write_text('Hebrew handwriting ONNX models, one-time release.\nMishkefet-v1: backbone + separate head and language data; noncommercial/share-alike license.\nTrOCR Base and Large: complete line CTC ONNX graphs and shared charset/language data; MIT.\nThese graphs require their respective preprocessing and decoding implementations. Not interchangeable; not integrated into the Windows application.\nGLM-OCR exp41 Hebrew is not included: upstream only supplies BF16 Safetensors and no verified ONNX export of the Hebrew fine-tune was found. Source: https://huggingface.co/cyttic/exp41-glmocr-line-allreal-synpunct\n',encoding='utf-8')
+          with zipfile.ZipFile('Hebrew-Handwriting-ONNX.zip','w',compression=zipfile.ZIP_DEFLATED,compresslevel=3,allowZip64=True) as z:
+              for p in sorted(root.rglob('*')):
+                  if p.is_file():
+                      z.write(p, str(p))
+          PY
+          sha256sum Hebrew-Handwriting-ONNX.zip > Hebrew-Handwriting-ONNX.zip.sha256
+      - name: Create single non-latest release
+        if: steps.guard.outputs.exists == 'false'
+        shell: bash
+        run: |
+          gh release create "$TAG" Hebrew-Handwriting-ONNX.zip Hebrew-Handwriting-ONNX.zip.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Hebrew handwriting ONNX models - one-time package" \
+            --notes "Includes Mishkefet-v1 and TrOCR Hebrew Base + Large with auxiliary files and source licenses. GLM-OCR Hebrew exp41 is not included because the fine-tuned ONNX export is not available. This is a standalone model pack, not an application update." \
+            --prerelease --latest=false
