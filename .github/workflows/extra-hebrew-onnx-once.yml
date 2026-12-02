@@ -1,0 +1,72 @@
+name: Publish extra Hebrew OCR models once
+on:
+  push:
+    branches: [release/extra-hebrew-onnx-20261202]
+    paths: ['.github/workflows/extra-hebrew-onnx-once.yml']
+permissions:
+  contents: write
+concurrency:
+  group: extra-hebrew-onnx-20261202
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: hebrew-ocr-extra-onnx-20261202
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download licensed upstream models and validate ONNX
+        run: |
+          set -euo pipefail
+          python -m pip install huggingface_hub onnx
+          python - <<'PY'
+          import json, hashlib, zipfile, shutil
+          from pathlib import Path
+          from huggingface_hub import HfApi,hf_hub_download
+          import onnx
+          api=HfApi()
+          packs=[]
+          for size in ('tiny','small','medium'):
+              prefix=f'models/squiddle_PP-OCRv6_{size}_rec/'
+              packs.append((f'Kraken-PP-OCRv6-{size}-ONNX','storytracer/squiddleocr',[prefix],[], 'apache-2.0'))
+          packs.append(('Rivok-Hebrew-PaddleOCR-ONNX','Rivok/paddleocr-hebrew',['server-svtrv2/','light-svtrv2small/','server-v5/','server-v6/','mobile-word/','word-det/','line-det/'],['config.json','charset_v2f.txt','LICENSE','NOTICE','README.md'],'apache-2.0'))
+          packs.append(('TrOCR-DictaBERT-language-support','cyttic/hebrew-ocr-android',[],['mlm_tiny_int8.onnx','dictabert_vocab.txt','heb_char6_kn.bin.gz','charset.json','README.md'],'mixed: MIT and CC-BY-4.0; DictaBERT by Dicta'))
+          for name,repo,prefixes,exact,license_id in packs:
+              rev=api.model_info(repo).sha
+              allfiles=api.list_repo_files(repo,revision=rev)
+              files=[p for p in allfiles if p in exact or any(p.startswith(q) for q in prefixes)]
+              assert set(exact)<=set(files), (repo,set(exact)-set(files))
+              assert any(p.endswith('.onnx') for p in files), name
+              if repo=='storytracer/squiddleocr':
+                  for p in ('inference.onnx','inference.yml','dict.txt','LICENSE','NOTICE','MODEL_CARD.md'):
+                      assert prefixes[0]+p in files,p
+              root=Path(name);root.mkdir()
+              manifest=[]
+              for p in files:
+                  out=root/p;out.parent.mkdir(parents=True,exist_ok=True)
+                  shutil.copyfile(hf_hub_download(repo,p,revision=rev),out)
+                  if p.endswith('.onnx'): onnx.checker.check_model(str(out))
+                  with out.open('rb') as stream: digest=hashlib.file_digest(stream,'sha256').hexdigest()
+                  manifest.append(dict(path=p,sha256=digest,size=out.stat().st_size))
+              (root/'source.json').write_text(json.dumps(dict(source=repo,revision=rev,license=license_id,files=manifest),indent=2))
+              (root/'SOURCE.txt').write_text(f'Source: https://huggingface.co/{repo}/tree/{rev}\nLicense: {license_id}\nUnmodified upstream files. Not yet integrated into KtavYad.\n')
+              if repo=='cyttic/hebrew-ocr-android':
+                  (root/'DICTABERT-ATTRIBUTION.txt').write_text('DictaBERT-tiny by Dicta (Shmidman et al., 2023), ONNX conversion by cyttic. CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ . Source: https://huggingface.co/dicta-il/dictabert-tiny . Other cyttic files: MIT; see source README.')
+              with zipfile.ZipFile(name+'.zip','w',zipfile.ZIP_DEFLATED,compresslevel=3) as z:
+                  for p in sorted(root.rglob('*')):
+                      if p.is_file(): z.write(p,p.relative_to(root))
+              print(name,flush=True)
+          PY
+          sha256sum *.zip > SHA256SUMS.txt
+      - name: Publish one regular release, not the latest software release
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; no assets overwritten"
+            exit 0
+          fi
+          gh release create "$TAG" ./*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Additional Hebrew OCR ONNX models - one-time package" --latest=false --notes "Three multilingual Kraken PP-OCRv6 line recognizers (including Hebrew handwriting), Rivok Hebrew document OCR, and optional TrOCR language support. Separate archives, original licenses and hashes. Not yet integrated into KtavYad; no handwriting accuracy claim."
