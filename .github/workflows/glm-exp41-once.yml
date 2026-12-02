@@ -16,6 +16,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: glm-exp41-hebrew-native-20261202
       HF_HUB_DISABLE_SYMLINKS_WARNING: '1'
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,7 +99,7 @@ jobs:
           try:
               ready=json.loads(proc.stdout.readline());assert ready.get("ready"),ready
               proc.stdin.write(json.dumps({"op":"recognize","id":1,"image":base64.b64encode(b.getvalue()).decode()})+"\n");proc.stdin.flush()
-              result=json.loads(proc.stdout.readline());print(result,flush=True)
+              result=json.loads(proc.stdout.readline());print(json.dumps(result,ensure_ascii=True),flush=True)
               assert result.get("text") and any("\u0590"<=c<="\u05ff" for c in result["text"]),result
           finally:
               proc.kill();proc.wait()
