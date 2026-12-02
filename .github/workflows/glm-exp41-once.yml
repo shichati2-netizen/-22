@@ -77,7 +77,7 @@ jobs:
           @('python312.zip','.','Lib/site-packages','import site') | Set-Content "$dir/python312._pth" -Encoding ascii
           python -m pip install --target "$dir/Lib/site-packages" --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchvision==0.23.0
           if ($LASTEXITCODE) { throw 'CPU torch install failed' }
-          python -m pip install --target "$dir/Lib/site-packages" 'transformers==5.2.0' pillow safetensors sentencepiece
+          python -m pip install --target "$dir/Lib/site-packages" 'transformers==5.2.0' pillow safetensors sentencepiece onnxruntime
           if ($LASTEXITCODE) { throw 'Transformers install failed' }
           & "$dir/python.exe" -c "import torch,transformers,PIL; print(torch.__version__,transformers.__version__)"
           if ($LASTEXITCODE) { throw 'Portable runtime import failed' }
@@ -90,8 +90,8 @@ jobs:
           import subprocess,base64,io,json,os
           from PIL import Image,ImageDraw,ImageFont
           image=Image.new("RGB",(720,112),"white")
-          draw=ImageDraw.Draw(image); font=ImageFont.truetype(r"C:\Windows\Fonts\arial.ttf",64)
-          draw.text((30,12),"שלום עולם",font=font,fill="black",direction="rtl")
+          draw=ImageDraw.Draw(image); font=ImageFont.truetype(r"C:\Windows\Fonts\arial.ttf",64,layout_engine=ImageFont.Layout.BASIC)
+          draw.text((30,12),"שלום עולם"[::-1],font=font,fill="black")
           b=io.BytesIO();image.save(b,format="JPEG")
           proc=subprocess.Popen([r"GLM-OCR-Runtime\python.exe","-u","app-source/scripts/glm-exp41-worker.py","GLM-OCR-Hebrew-exp41"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8")
           try:
